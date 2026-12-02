@@ -2,6 +2,21 @@ name: Cloud Run CI/CD
 on:
   push:
     branches: [feature-adarsha, release]
+  workflow_dispatch:
+    inputs:
+      resource_id:
+        description: ForgeSphere resource ID for this run.
+        required: true
+        type: string
+      flow_type:
+        description: ForgeSphere flow type for this run.
+        required: true
+        type: string
+      flow_change_id:
+        description: Optional flow UUID; leave empty to generate a new ID for this run.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -11,6 +26,9 @@ jobs:
   cloud-run:
     uses: ForgeCrux/pipeline-template/.github/workflows/cloud-run.yaml@main
     with:
+      resource_id: ${{ inputs.resource_id || vars.RESOURCE_ID }}
+      flow_type: ${{ inputs.flow_type || vars.FLOW_TYPE }}
+      flow_change_id: ${{ inputs.flow_change_id }}
       project_id: ${{ vars.GCP_PROJECT_ID }}
       service_name: ${{ vars.CLOUD_RUN_SERVICE_NAME }}
       service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -22,6 +40,3 @@ jobs:
       PROB_SERVICE_TOKEN_CLIENT_ID: ${{ secrets.PROB_SERVICE_TOKEN_CLIENT_ID }}
       PROB_SERVICE_TOKEN_CLIENT_SECRET: ${{ secrets.PROB_SERVICE_TOKEN_CLIENT_SECRET }}
       PROB_SERVICE_TOKEN_TENANT_ID: ${{ secrets.PROB_SERVICE_TOKEN_TENANT_ID }}
-      FLOW_CHANGE_ID: ${{ secrets.FLOW_CHANGE_ID }}
-      RESOURCE_ID: ${{ secrets.RESOURCE_ID }}
-      FLOW_TYPE: ${{ secrets.FLOW_TYPE }}
