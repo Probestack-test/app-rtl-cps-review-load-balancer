@@ -15,12 +15,33 @@ env:
   ARTIFACT_REGISTRY_REPOSITORY: probestack-prod/probestack-prod-apps
   JAVA_VERSION: '21'
 
+  # Same Pipeline Logs API and OAuth credentials used by the Apigee workflow.
+  PIPELINE_LOGS_URL: https://forgesphere.probestack.io/pipeline-logs
+  TOKEN_ISSUER_URL: ${{ secrets.PROB_SERVICE_TOKEN_URL }}
+  CLIENT_ID: ${{ secrets.PROB_SERVICE_TOKEN_CLIENT_ID }}
+  CLIENT_SECRET: ${{ secrets.PROB_SERVICE_TOKEN_CLIENT_SECRET }}
+  ORGANIZATION_ID: ${{ secrets.PROB_SERVICE_TOKEN_TENANT_ID }}
+  PL_PIPELINE_TYPE: MICROSERVICE
+  FLOW_TYPE: ${{ secrets.FLOW_TYPE }}
+  RESOURCE_ID: ${{ secrets.RESOURCE_ID }}
+
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Install Pipeline Logs dependency
+        run: python3 -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+
+      - name: Resolve ForgeSphere flow ID
+        env:
+          RAW_FLOW_CHANGE_ID: ${{ secrets.FLOW_CHANGE_ID }}
+        run: python3 .github/scripts/resolve_flow_change_id.py
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v4
@@ -30,14 +51,14 @@ jobs:
           cache: maven
 
       - name: Build with Maven
-        run: mvn clean compile -B
+        run: bash .github/scripts/run_logged.sh BUILD -- mvn clean compile -B
 
       - name: Run tests
-        run: mvn test -B
+        run: bash .github/scripts/run_logged.sh TEST -- mvn test -B
         continue-on-error: true
 
       - name: Package application
-        run: mvn package -DskipTests -B
+        run: bash .github/scripts/run_logged.sh PACKAGE -- mvn package -DskipTests -B
 
   deploy:
     needs: build-and-test
@@ -51,6 +72,14 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Install Pipeline Logs dependency
+        run: python3 -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+
+      - name: Resolve ForgeSphere flow ID
+        env:
+          RAW_FLOW_CHANGE_ID: ${{ secrets.FLOW_CHANGE_ID }}
+        run: python3 .github/scripts/resolve_flow_change_id.py
 
       - name: Authenticate to Google Cloud
         id: auth
@@ -66,19 +95,19 @@ jobs:
           project_id: ${{ env.PROJECT_ID }}
 
       - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ env.ARTIFACT_REGISTRY_HOST }} --quiet
+        run: bash .github/scripts/run_logged.sh DOCKER_CONFIG -- gcloud auth configure-docker "${ARTIFACT_REGISTRY_HOST}" --quiet
 
       - name: Build and Push Docker Image
         run: |
           IMAGE_TAG=${{ github.sha }}
           IMAGE_NAME=${{ env.ARTIFACT_REGISTRY_HOST }}/${{ env.ARTIFACT_REGISTRY_REPOSITORY }}/${{ env.SERVICE_NAME }}
 
-          docker build -t ${IMAGE_NAME}:${IMAGE_TAG} .
-          docker push ${IMAGE_NAME}:${IMAGE_TAG}
+          bash .github/scripts/run_logged.sh DOCKER_BUILD -- docker build -t ${IMAGE_NAME}:${IMAGE_TAG} .
+          bash .github/scripts/run_logged.sh DOCKER_PUSH -- docker push ${IMAGE_NAME}:${IMAGE_TAG}
 
       - name: Deploy to Cloud Run
         run: |
-          gcloud run deploy ${{ env.SERVICE_NAME }} \
+          bash .github/scripts/run_logged.sh DEPLOY -- gcloud run deploy ${{ env.SERVICE_NAME }} \
             --image=${{ env.ARTIFACT_REGISTRY_HOST }}/${{ env.ARTIFACT_REGISTRY_REPOSITORY }}/${{ env.SERVICE_NAME }}:${{ github.sha }} \
             --platform=managed \
             --region=${{ env.REGION }} \
@@ -107,4 +136,34 @@ jobs:
             --region=${{ env.REGION }} \
             --format='value(status.url)')
           sleep 10
-          curl -f ${SERVICE_URL}/actuator/health || exit 1
+          bash .github/scripts/run_logged.sh VERIFY -- curl -f "${SERVICE_URL}/actuator/health"
+
+  pipeline-status:
+    name: Report ForgeSphere pipeline status
+    needs: [build-and-test, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Pipeline Logs dependency
+        run: python3 -m pip install --disable-pip-version-check 'requests>=2.32,<3'
+
+      - name: Resolve ForgeSphere flow ID
+        env:
+          RAW_FLOW_CHANGE_ID: ${{ secrets.FLOW_CHANGE_ID }}
+        run: python3 .github/scripts/resolve_flow_change_id.py
+
+      - name: Publish final pipeline status
+        env:
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: |
+          status=FAILED
+          if [[ "$BUILD_RESULT" == success && "$DEPLOY_RESULT" == success ]]; then
+            status=COMPLETED
+          fi
+          python3 .github/scripts/pipeline_logs.py event EXECUTION -- FINAL_STATUS \
+            --status "$status" \
+            --message "Pipeline $status (build=$BUILD_RESULT, deploy=$DEPLOY_RESULT)"
